@@ -1,0 +1,13 @@
+<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="p.agent" android:versionCode="3" android:versionName="3.0">
+<uses-sdk android:minSdkVersion="30" android:targetSdkVersion="34"/>
+<uses-permission android:name="android.permission.INTERNET"/>
+<uses-permission android:name="android.permission.RECORD_AUDIO"/>
+<uses-permission android:name="android.permission.FOREGROUND_SERVICE"/>
+<uses-permission android:name="android.permission.FOREGROUND_SERVICE_MICROPHONE"/>
+<queries><intent><action android:name="android.speech.RecognitionService"/></intent></queries>
+<application android:label="ScreenAgent" android:allowBackup="false" android:theme="@android:style/Theme.DeviceDefault">
+<activity android:name="p.Main" android:exported="true" android:windowSoftInputMode="adjustResize"><intent-filter><action android:name="android.intent.action.MAIN"/><category android:name="android.intent.category.LAUNCHER"/></intent-filter></activity>
+<service android:name="p.Agent" android:exported="true" android:foregroundServiceType="microphone" android:permission="android.permission.BIND_ACCESSIBILITY_SERVICE">
+<intent-filter><action android:name="android.accessibilityservice.AccessibilityService"/></intent-filter>
+<meta-data android:name="android.accessibilityservice" android:resource="@xml/a"/></service>
+</application></manifest>

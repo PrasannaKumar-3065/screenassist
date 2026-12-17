@@ -1,0 +1,22 @@
+# Android build outputs
+/obj/
+/classes.dex
+/u.apk
+/al.apk
+/ScreenAgent.apk
+
+# Local signing material (never commit private keys)
+/*.jks
+/*.keystore
+
+# Local IDE and OS files
+/.idea/
+/.vscode/
+*.iml
+.DS_Store
+Thumbs.db
+desktop.ini
+
+# Logs and temporary files
+*.log
+*.tmp
