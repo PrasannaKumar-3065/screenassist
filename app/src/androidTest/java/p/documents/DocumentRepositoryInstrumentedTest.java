@@ -20,6 +20,7 @@ import org.junit.runner.RunWith;
 import p.ai.LlmClient;
 import p.ai.RagService;
 import p.ai.GroundedAnswer;
+import p.memory.MemoryRepository;
 
 import java.io.ByteArrayInputStream;
 import java.io.InputStream;
@@ -30,15 +31,18 @@ public final class DocumentRepositoryInstrumentedTest {
     private Context context;
     private DocumentRepository repository;
     private LocalSearchIndex index;
+    private MemoryRepository memories;
 
     @Before public void setUp() throws Exception {
         context = InstrumentationRegistry.getInstrumentation().getTargetContext();
         repository = new DocumentRepository(context);
         index = new LocalSearchIndex(context);
         repository.deleteAll();
+        memories = new MemoryRepository(context);
+        memories.clearAll();
     }
 
-    @After public void tearDown() throws Exception { repository.deleteAll(); }
+    @After public void tearDown() throws Exception { repository.deleteAll(); memories.clearAll(); }
 
     @Test public void importsTxtAndPersistsAcrossRepositoryRestart() throws Exception {
         DocumentRecord record = importAsset("sample.txt", "notes.txt", "text/plain");
@@ -162,7 +166,7 @@ public final class DocumentRepositoryInstrumentedTest {
         DocumentRecord support=repository.importDocument(bytes("The archive access code is ORCHID-742."),"access-notes.txt","text/plain",false,null);
         index.index(repository,support.id,null);
         assertTrue(indexRows("chunks",support.id)>0);assertTrue(indexPostingRows(support.id)>0);
-        final int[] calls={0};LlmClient mock=(prompt,key,model)->{calls[0]++;java.util.regex.Matcher m=java.util.regex.Pattern.compile("<excerpt id=\\\"([^\\\"]+)\\\">").matcher(prompt);assertTrue(m.find());return "{\"answer\":\"The archive code is ORCHID-742.\",\"insufficient_evidence\":false,\"citations\":[\""+m.group(1)+"\"]}";};
+        final int[] calls={0};LlmClient mock=(prompt,key,model)->{calls[0]++;java.util.regex.Matcher m=java.util.regex.Pattern.compile("<excerpt id=\\\"([^\\\"]+)\\\">").matcher(prompt);assertTrue(m.find());return "{\"answer\":\"The archive code is ORCHID-742.\",\"insufficient_evidence\":false,\"citations\":[\""+m.group(1)+"\"],\"memory_ids\":[]}";};
         RagService rag=new RagService(context,mock);GroundedAnswer answer=rag.ask("What is the archive access code?","unused","mock");assertFalse(answer.answer,answer.insufficientEvidence);assertEquals("access-notes.txt",answer.citations.get(0).documentName);assertTrue(answer.citations.get(0).text.contains("ORCHID-742"));
         GroundedAnswer absent=rag.ask("What is the user's favorite comet?","unused","mock");assertTrue(absent.insufficientEvidence);assertEquals(1,calls[0]);
         repository.deleteDocument(support.id);assertEquals(0,indexRows("chunks",support.id));assertEquals(0,indexPostingRows(support.id));assertEquals(0,indexRows("postings",support.id));GroundedAnswer afterDelete=rag.ask("What is the archive access code?","unused","mock");assertTrue(afterDelete.insufficientEvidence);assertEquals(1,calls[0]);

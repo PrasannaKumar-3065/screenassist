@@ -8,22 +8,88 @@ import android.database.sqlite.SQLiteOpenHelper;
 
 import java.util.ArrayList;
 import java.util.List;
+import p.memory.MemoryRecord;
 
-final class DocumentDatabase extends SQLiteOpenHelper {
+public final class DocumentDatabase extends SQLiteOpenHelper {
     private static final String NAME = "documents.db";
 
-    DocumentDatabase(Context context) { super(context, NAME, null, 3); }
+    public DocumentDatabase(Context context) { super(context, NAME, null, 4); }
 
     @Override public void onCreate(SQLiteDatabase db) {
         db.execSQL("CREATE TABLE documents (id TEXT PRIMARY KEY, display_name TEXT NOT NULL, mime_type TEXT NOT NULL, size_bytes INTEGER NOT NULL, imported_at INTEGER NOT NULL, extraction_status TEXT NOT NULL, page_count INTEGER NOT NULL, storage_ref TEXT NOT NULL, extraction_error TEXT, content_hash TEXT NOT NULL)");
         db.execSQL("CREATE INDEX documents_hash_idx ON documents(content_hash)");
         db.execSQL("CREATE TABLE document_text (document_id TEXT PRIMARY KEY REFERENCES documents(id) ON DELETE CASCADE, extracted_text TEXT NOT NULL)");
         createIndexTables(db);
+        createMemoryTable(db);
     }
 
     @Override public void onUpgrade(SQLiteDatabase db, int oldVersion, int newVersion) {
         if (oldVersion < 2) createIndexTables(db);
         if (oldVersion < 3) db.execSQL("DELETE FROM postings WHERE chunk_id NOT IN (SELECT chunk_id FROM chunks)");
+        if (oldVersion < 4) createMemoryTable(db);
+    }
+
+    public void insertMemory(MemoryRecord record) {
+        ContentValues values = memoryValues(record);
+        getWritableDatabase().insertOrThrow("memories", null, values);
+    }
+
+    public List<MemoryRecord> listMemories() {
+        ArrayList<MemoryRecord> records = new ArrayList<>();
+        try (Cursor cursor = getReadableDatabase().query("memories", null, null, null, null, null,
+                "updated_at DESC, id ASC")) {
+            while (cursor.moveToNext()) records.add(memoryFrom(cursor));
+        }
+        return records;
+    }
+
+    public MemoryRecord getMemory(String id) {
+        try (Cursor cursor = getReadableDatabase().query("memories", null, "id=?", new String[]{id}, null, null, null)) {
+            return cursor.moveToFirst() ? memoryFrom(cursor) : null;
+        }
+    }
+
+    public int updateMemory(MemoryRecord record) {
+        return getWritableDatabase().update("memories", memoryValues(record), "id=?", new String[]{record.id});
+    }
+
+    public int deleteMemory(String id) {
+        return getWritableDatabase().delete("memories", "id=?", new String[]{id});
+    }
+
+    public int clearMemories() {
+        return getWritableDatabase().delete("memories", null, null);
+    }
+
+    private static void createMemoryTable(SQLiteDatabase db) {
+        db.execSQL("CREATE TABLE IF NOT EXISTS memories (id TEXT PRIMARY KEY NOT NULL, content TEXT NOT NULL, category TEXT NOT NULL, source TEXT NOT NULL, created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL, user_approved INTEGER NOT NULL CHECK(user_approved IN (0,1)), sensitivity TEXT NOT NULL, sensitivity_acknowledged INTEGER NOT NULL CHECK(sensitivity_acknowledged IN (0,1)))");
+        db.execSQL("CREATE INDEX IF NOT EXISTS memories_updated_idx ON memories(updated_at DESC)");
+    }
+
+    private static ContentValues memoryValues(MemoryRecord record) {
+        ContentValues values = new ContentValues();
+        values.put("id", record.id);
+        values.put("content", record.content);
+        values.put("category", record.category);
+        values.put("source", record.source);
+        values.put("created_at", record.createdAt);
+        values.put("updated_at", record.updatedAt);
+        values.put("user_approved", record.userApproved ? 1 : 0);
+        values.put("sensitivity", record.sensitivity);
+        values.put("sensitivity_acknowledged", record.sensitiveAcknowledged ? 1 : 0);
+        return values;
+    }
+
+    private static MemoryRecord memoryFrom(Cursor cursor) {
+        return new MemoryRecord(cursor.getString(cursor.getColumnIndexOrThrow("id")),
+                cursor.getString(cursor.getColumnIndexOrThrow("content")),
+                cursor.getString(cursor.getColumnIndexOrThrow("category")),
+                cursor.getString(cursor.getColumnIndexOrThrow("source")),
+                cursor.getLong(cursor.getColumnIndexOrThrow("created_at")),
+                cursor.getLong(cursor.getColumnIndexOrThrow("updated_at")),
+                cursor.getInt(cursor.getColumnIndexOrThrow("user_approved")) == 1,
+                cursor.getString(cursor.getColumnIndexOrThrow("sensitivity")),
+                cursor.getInt(cursor.getColumnIndexOrThrow("sensitivity_acknowledged")) == 1);
     }
 
     void insert(DocumentRecord record, String text) {

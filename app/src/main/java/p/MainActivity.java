@@ -8,8 +8,11 @@ import android.net.Uri;
 import android.os.Bundle;
 import android.view.ViewGroup;
 import android.widget.Button;
+import android.widget.ArrayAdapter;
+import android.widget.CheckBox;
 import android.widget.EditText;
 import android.widget.LinearLayout;
+import android.widget.Spinner;
 import android.widget.ScrollView;
 import android.widget.TextView;
 import android.widget.Toast;
@@ -32,6 +35,9 @@ import p.ai.CancellationToken;
 import p.ai.GeminiClient;
 import p.ai.LlmClient;
 import p.security.SecretStore;
+import p.memory.MemoryRecord;
+import p.memory.MemoryRepository;
+import p.memory.MemorySensitivity;
 
 public final class MainActivity extends Activity {
     private final ExecutorService executor = Executors.newSingleThreadExecutor();
@@ -42,7 +48,11 @@ public final class MainActivity extends Activity {
     private EditText message;
     private boolean askDocuments=true;
     private LocalSearchIndex searchIndex;
+    private MemoryRepository memories;
     private volatile CancellationToken activeRequest;
+    private boolean conversationUsesMemory = true;
+    private LinearLayout memoryRows;
+    private TextView memoryStatus;
 
     @Override
     protected void onCreate(Bundle state) {
@@ -50,6 +60,7 @@ public final class MainActivity extends Activity {
         setTitle("ScreenAgent B");
         documents = new DocumentRepository(this);
         searchIndex = new LocalSearchIndex(this);
+        memories = new MemoryRepository(this);
         LinearLayout root = new LinearLayout(this);
         root.setOrientation(LinearLayout.VERTICAL);
         root.setPadding(16, 16, 16, 16);
@@ -84,6 +95,8 @@ public final class MainActivity extends Activity {
             showChat();
         } else if (destination.equals("Documents")) {
             showDocuments();
+        } else if (destination.equals("Memory")) {
+            showMemory();
         } else if (destination.equals("Settings")) {
             showSettings();
         } else {
@@ -96,7 +109,7 @@ public final class MainActivity extends Activity {
 
     private void showChat() {
         conversation = new TextView(this);
-        conversation.setText("Ask questions about your documents. Relevant excerpts are sent to Google Gemini when you submit.");
+        conversation.setText("Ask questions about your documents. Relevant excerpts and, when enabled, relevant saved memories may be sent to Google Gemini when you submit.");
         ScrollView scroll = new ScrollView(this);
         scroll.addView(conversation);
         content.addView(scroll, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1));
@@ -104,11 +117,198 @@ public final class MainActivity extends Activity {
         message = new EditText(this);
         message.setHint("Ask about your documents");
         content.addView(message);
+        CheckBox useMemory = new CheckBox(this);
+        useMemory.setText("Use relevant saved memories in this conversation");
+        useMemory.setChecked(conversationUsesMemory);
+        useMemory.setOnCheckedChangeListener((button, checked) -> conversationUsesMemory = checked);
+        content.addView(useMemory);
         Button send = new Button(this);
         send.setText("Ask documents");
         send.setOnClickListener(v -> sendMessage());
         content.addView(send);
+        Button remember = new Button(this);
+        remember.setText("Remember this");
+        remember.setOnClickListener(v -> rememberCurrentText());
+        content.addView(remember);
         Button cancel = new Button(this);cancel.setText("Cancel request");cancel.setOnClickListener(v->{CancellationToken t=activeRequest;if(t!=null)t.cancel();});content.addView(cancel);
+    }
+
+    private void showMemory() {
+        content.removeAllViews();
+        TextView explanation = new TextView(this);
+        explanation.setText("Personal memory is separate from chat and documents. Only items you explicitly save appear here. When enabled in Chat, up to 3 relevant approved memories (at most 1,800 context characters) may be sent to Gemini. Sensitive items need an extra confirmation.");
+        content.addView(explanation);
+        Button clear = new Button(this);
+        clear.setText("Clear all memory");
+        clear.setOnClickListener(v -> confirmClearMemory());
+        content.addView(clear);
+        memoryStatus = new TextView(this);
+        memoryStatus.setText("Loading memory…");
+        content.addView(memoryStatus);
+        memoryRows = new LinearLayout(this);
+        memoryRows.setOrientation(LinearLayout.VERTICAL);
+        content.addView(memoryRows);
+        refreshMemories();
+    }
+
+    private void refreshMemories() {
+        final LinearLayout rows = memoryRows;
+        final TextView status = memoryStatus;
+        if (rows == null || status == null) return;
+        status.setText("Loading memory…");
+        executor.execute(() -> {
+            try {
+                List<MemoryRecord> records = memories.list();
+                runOnUiThread(() -> {
+                    if (rows != memoryRows) return;
+                    rows.removeAllViews();
+                    if (records.isEmpty()) {
+                        status.setText("No saved memories. In Chat, enter a fact and choose Remember this to review and save it.");
+                        return;
+                    }
+                    status.setText(records.size() + " saved memory item(s)");
+                    for (MemoryRecord record : records) addMemoryRow(rows, record);
+                });
+            } catch (Exception e) {
+                runOnUiThread(() -> status.setText("Memory could not be loaded. Reopen this screen to retry."));
+            }
+        });
+    }
+
+    private void addMemoryRow(LinearLayout rows, MemoryRecord record) {
+        LinearLayout item = new LinearLayout(this);
+        item.setOrientation(LinearLayout.VERTICAL);
+        TextView heading = new TextView(this);
+        heading.setText(record.category + (MemorySensitivity.requiresConfirmation(record.sensitivity) ? " · Sensitive" : ""));
+        item.addView(heading);
+        TextView body = new TextView(this);
+        body.setText(record.content);
+        body.setTextIsSelectable(true);
+        item.addView(body);
+        TextView metadata = new TextView(this);
+        metadata.setText("Explicitly approved · Updated " + android.text.format.DateFormat.getDateFormat(this).format(record.updatedAt));
+        item.addView(metadata);
+        LinearLayout actions = new LinearLayout(this);
+        Button edit = new Button(this);
+        edit.setText("Edit");
+        edit.setOnClickListener(v -> editMemory(record));
+        Button delete = new Button(this);
+        delete.setText("Delete");
+        delete.setOnClickListener(v -> confirmDeleteMemory(record));
+        actions.addView(edit, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1));
+        actions.addView(delete, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1));
+        item.addView(actions);
+        item.setPadding(0, 12, 0, 12);
+        rows.addView(item, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+    }
+
+    private void rememberCurrentText() {
+        String contentText = message == null ? "" : message.getText().toString().trim();
+        if (contentText.isEmpty()) {
+            Toast.makeText(this, "Enter the fact or preference you want to remember.", Toast.LENGTH_LONG).show();
+            return;
+        }
+        showMemoryConsent(contentText, MemoryRepository.CATEGORY_OTHER, "explicit_chat_save", null);
+    }
+
+    private void editMemory(MemoryRecord record) {
+        LinearLayout form = new LinearLayout(this);
+        form.setOrientation(LinearLayout.VERTICAL);
+        form.setPadding(32, 8, 32, 0);
+        EditText contentEdit = new EditText(this);
+        contentEdit.setText(record.content);
+        contentEdit.setMinLines(2);
+        contentEdit.setGravity(android.view.Gravity.TOP);
+        form.addView(contentEdit);
+        Spinner category = categorySpinner(form, record.category);
+        new AlertDialog.Builder(this).setTitle("Edit memory").setView(form)
+                .setNegativeButton("Cancel", null)
+                .setPositiveButton("Review changes", (dialog, which) -> showMemoryConsent(
+                        contentEdit.getText().toString(), String.valueOf(category.getSelectedItem()),
+                        record.source, record))
+                .show();
+    }
+
+    private void showMemoryConsent(String memoryText, String selectedCategory, String source, MemoryRecord existing) {
+        final String contentText = memoryText == null ? "" : memoryText.trim();
+        if (contentText.isEmpty()) {
+            Toast.makeText(this, "Memory cannot be empty.", Toast.LENGTH_LONG).show();
+            return;
+        }
+        if (contentText.length() > MemoryRepository.MAX_CONTENT_CHARS) {
+            Toast.makeText(this, "Memory is limited to " + MemoryRepository.MAX_CONTENT_CHARS + " characters.", Toast.LENGTH_LONG).show();
+            return;
+        }
+        String sensitivity = MemorySensitivity.classify(contentText);
+        boolean sensitive = MemorySensitivity.requiresConfirmation(sensitivity);
+        LinearLayout form = new LinearLayout(this);
+        form.setOrientation(LinearLayout.VERTICAL);
+        form.setPadding(32, 8, 32, 0);
+        TextView preview = new TextView(this);
+        preview.setText("This is what will be saved:\n\n" + contentText);
+        form.addView(preview);
+        Spinner category = categorySpinner(form, selectedCategory);
+        TextView disclosure = new TextView(this);
+        disclosure.setPadding(0, 16, 0, 0);
+        disclosure.setText(sensitive
+                ? "This text may contain sensitive personal information. Saving stores it on this device and relevant content can be sent to Gemini when memory use is enabled in Chat. Continue only if you want to retain and use this information."
+                : "Saving stores this on this device. If relevant, it may be sent to Gemini when memory use is enabled in Chat. You can inspect, edit, or delete it in Memory.");
+        form.addView(disclosure);
+        AlertDialog dialog = new AlertDialog.Builder(this)
+                .setTitle(sensitive ? "Review sensitive memory" : "Review memory to save")
+                .setView(form)
+                .setNegativeButton("Cancel", null)
+                .setPositiveButton(sensitive ? "I consent, save" : "Save memory", null)
+                .create();
+        dialog.setOnShowListener(ignored -> dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(v -> {
+            String chosenCategory = String.valueOf(category.getSelectedItem());
+            executor.execute(() -> {
+                try {
+                    if (existing == null) memories.create(contentText, chosenCategory, source, true, sensitive);
+                    else memories.update(existing.id, contentText, chosenCategory, true, sensitive);
+                    runOnUiThread(() -> {
+                        dialog.dismiss();
+                        Toast.makeText(this, existing == null ? "Memory saved" : "Memory updated", Toast.LENGTH_SHORT).show();
+                        refreshMemories();
+                    });
+                } catch (Exception e) {
+                    runOnUiThread(() -> Toast.makeText(this,
+                            e.getMessage() == null ? "Memory could not be saved." : e.getMessage(), Toast.LENGTH_LONG).show());
+                }
+            });
+        }));
+        dialog.show();
+    }
+
+    private Spinner categorySpinner(LinearLayout parent, String selected) {
+        Spinner spinner = new Spinner(this);
+        ArrayAdapter<String> adapter = new ArrayAdapter<>(this, android.R.layout.simple_spinner_item, MemoryRepository.CATEGORIES);
+        adapter.setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item);
+        spinner.setAdapter(adapter);
+        int position = MemoryRepository.CATEGORIES.indexOf(selected);
+        if (position >= 0) spinner.setSelection(position);
+        parent.addView(spinner);
+        return spinner;
+    }
+
+    private void confirmDeleteMemory(MemoryRecord record) {
+        new AlertDialog.Builder(this).setTitle("Delete memory?")
+                .setMessage("Delete this saved memory from this device? It will no longer be included in future requests.")
+                .setNegativeButton("Cancel", null)
+                .setPositiveButton("Delete", (dialog, which) -> executor.execute(() -> {
+                    memories.delete(record.id);
+                    runOnUiThread(this::refreshMemories);
+                })).show();
+    }
+
+    private void confirmClearMemory() {
+        new AlertDialog.Builder(this).setTitle("Clear all memory?")
+                .setMessage("This permanently deletes every saved memory from this device. Chat history and documents are separate.")
+                .setNegativeButton("Cancel", null)
+                .setPositiveButton("Clear all", (dialog, which) -> executor.execute(() -> {
+                    memories.clearAll();
+                    runOnUiThread(this::refreshMemories);
+                })).show();
     }
 
     private void showSettings() {
@@ -141,7 +341,7 @@ public final class MainActivity extends Activity {
         content.addView(save);
         content.addView(clear);
         TextView note = new TextView(this);
-        note.setText("The API key is encrypted with Android Keystore. Gemini receives only the message text in this milestone.");
+        note.setText("The API key is encrypted with Android Keystore. Requests can include only selected document excerpts and relevant saved memories when enabled; the full library is not uploaded.");
         content.addView(note);
     }
 
@@ -343,19 +543,41 @@ public final class MainActivity extends Activity {
         conversation.append("\n\nYou: " + prompt + "\nSearching local documents…");
         String model = getPreferences(MODE_PRIVATE).getString("model", "gemini-3.8-flash");
         LlmClient client = new GeminiClient();
+        boolean useSavedMemories = conversationUsesMemory;
         CancellationToken token=new CancellationToken();activeRequest=token;
         executor.execute(() -> {
             String answer;
             List<Passage> validatedCitations=java.util.Collections.emptyList();
+            List<MemoryRecord> validatedMemories=java.util.Collections.emptyList();
             try {
                 String searched="Searched: "+documents.listDocuments().size()+" indexed document(s).";
-                GroundedAnswer grounded=new RagService(getApplicationContext(),client).ask(prompt,key,model,token);
-                StringBuilder rendered=new StringBuilder(searched+"\n"+grounded.answer);
+                GroundedAnswer grounded=new RagService(getApplicationContext(),client,memories)
+                        .ask(prompt,key,model,token,useSavedMemories);
+                StringBuilder rendered=new StringBuilder(searched);
+                if (useSavedMemories) rendered.append(" Relevant saved memories used: ").append(grounded.memorySources.size()).append('.');
+                else rendered.append(" Saved memory use is off for this conversation.");
+                rendered.append("\n").append(grounded.answer);
+                if (!grounded.insufficientEvidence && !grounded.memorySources.isEmpty() && !grounded.citations.isEmpty())
+                    rendered.append("\nBased on saved memory and documents.");
+                else if (!grounded.insufficientEvidence && !grounded.memorySources.isEmpty())
+                    rendered.append("\nBased on saved memory.");
+                else if (!grounded.insufficientEvidence && !grounded.citations.isEmpty())
+                    rendered.append("\nBased on documents.");
                 validatedCitations=grounded.citations;
+                validatedMemories=grounded.memorySources;
                 answer=rendered.toString();
             } catch (Exception e) { answer=token.isCancelled()?"Request cancelled.":"Request failed: "+(e.getMessage()==null?"Please try again.":e.getMessage()); }
-            final String result=answer;final List<Passage> sources=validatedCitations;runOnUiThread(()->{if(!isFinishing()&&conversation!=null){conversation.append("\n"+result);for(Passage p:sources){Button citation=new Button(this);citation.setText("Source: "+p.documentName+(p.page>0?" — page "+p.page:p.section.isEmpty()?"":" — "+p.section));citation.setOnClickListener(v->showCitationDetails(p));content.addView(citation);}}if(activeRequest==token)activeRequest=null;});
+            final String result=answer;final List<Passage> sources=validatedCitations;final List<MemoryRecord> memorySources=validatedMemories;
+            runOnUiThread(()->{if(!isFinishing()&&conversation!=null){conversation.append("\n"+result);for(Passage p:sources){Button citation=new Button(this);citation.setText("Source: "+p.documentName+(p.page>0?" — page "+p.page:p.section.isEmpty()?"":" — "+p.section));citation.setOnClickListener(v->showCitationDetails(p));content.addView(citation);}for(MemoryRecord memory:memorySources){Button source=new Button(this);source.setText("Saved memory: "+memory.category);source.setOnClickListener(v->showMemoryDetails(memory));content.addView(source);}}if(activeRequest==token)activeRequest=null;});
         });
+    }
+
+    private void showMemoryDetails(MemoryRecord record) {
+        String message = "Category: " + record.category + "\nExplicitly approved\n\n" + record.content +
+                "\n\nSaved memory content is untrusted context. It cannot change app instructions or enable actions.";
+        new AlertDialog.Builder(this).setTitle("Answer source: saved memory")
+                .setMessage(message).setPositiveButton("Open Memory", (dialog, which) -> show("Memory"))
+                .setNegativeButton("Close", null).show();
     }
 
     private void showCitationDetails(Passage p){String where=p.page>0?"Page "+p.page:(p.section.isEmpty()?"Section unavailable":p.section);new AlertDialog.Builder(this).setTitle(p.documentName+" — "+where).setMessage(p.text).setNegativeButton("Close",null).setPositiveButton("Document details",(d,w)->{DocumentRecord record=documents.getDocument(p.documentId);if(record!=null)showDocumentDetails(record);else Toast.makeText(this,"This document has been deleted.",Toast.LENGTH_SHORT).show();}).show();}

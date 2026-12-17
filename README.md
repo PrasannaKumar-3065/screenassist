@@ -33,14 +33,18 @@ The debug application ID is `p.agent.debug`, allowing it to coexist with the leg
 - The manifest retains only `INTERNET`, needed for the explicit Gemini chat request.
 - API keys entered in Settings are encrypted with an Android Keystore AES/GCM key.
 - Gemini is the only implemented `LlmClient`; the abstraction is ready for later providers.
-- The chat retrieves relevant passages from the local SQLite BM25 index and sends only selected excerpts to Gemini. It validates returned chunk citations and resolves displayed source metadata locally; it does not upload the whole library. Conversation history is not persisted, and personal memory is not implemented.
+- The chat retrieves relevant passages from the local SQLite BM25 index and sends only selected excerpts to Gemini. It validates returned chunk citations and resolves displayed source metadata locally; it does not upload the whole library. Conversation history is not persisted.
+- Personal memory is stored separately in SQLite and is saved only through the explicit **Remember this** review/confirmation action. Users can inspect, edit, delete one item, or clear all. A conservative sensitive-content warning requires a separate confirmation; detection is heuristic and cannot identify every sensitive fact.
+- The chat can include at most 3 relevant approved memories within a 1,800-character memory budget. The per-conversation **Use relevant saved memories** checkbox is enforced by the request builder. Only selected memories may be sent with a request; the memory database is never appended wholesale.
 - Documents are imported through Android's Storage Access Framework and copied to app-private storage. Each uses a UUID, SHA-256 content hash and SQLite metadata row; extracted text is stored separately for later indexing. Same-content imports prompt the user to skip or replace the displayed name.
 - Import limits: 20 MiB per original, 300 PDF pages and 1,000,000 extracted characters. Invalid UTF-8 text is rejected. Image-only/scanned PDFs are retained with a `NEEDS_OCR` status; OCR is deferred.
 - Documents can be inspected, re-indexed, individually deleted or deleted together after confirmation. Deletion records a pending state so a later launch can retry filesystem cleanup after interruption.
-- Memory and Shared Context are navigation placeholders. Retrieval is lexical BM25; embeddings, vector databases, multiple AI providers, and MCP remain deferred.
+- Shared Context is a navigation placeholder. Memory and document retrieval use local lexical matching; embeddings, vector databases, multiple AI providers, and MCP remain deferred.
 - No AccessibilityService, accessibility overlay, screen capture, autonomous app control, microphone, or foreground service is included in the Direction B module.
 - Removing those components does not by itself establish Google Play compliance. Review privacy/data disclosures, cloud processing, deletion behavior, all declarations and current store requirements before distribution.
 
 Milestone 2's design, dependency/license decision, schema and test inventory are documented in [`docs/DOCUMENT_LIBRARY.md`](docs/DOCUMENT_LIBRARY.md).
 
 The original source tree, `build.sh`, accessibility configuration, and local `ScreenAgent.apk` are preserved outside the Gradle module. They remain available as legacy reference; the APK remains ignored by Git. The legacy app's installed data is untouched. The product roadmap is in [`docs/PRODUCT_AND_ENGINEERING_PLAN.md`](docs/PRODUCT_AND_ENGINEERING_PLAN.md).
+
+Milestone 4 memory schema, consent, retrieval limits and privacy behavior are documented in [`docs/PERSONAL_MEMORY.md`](docs/PERSONAL_MEMORY.md).
