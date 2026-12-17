@@ -1,0 +1,21 @@
+question_id,question,expected_document,expected_chunk_index,expected_passage
+q01,Which report mentions amber kestrels?,eval-01.txt,0,amber kestrels migrate
+q02,Which report mentions cobalt orchids?,eval-02.txt,0,cobalt orchids bloom
+q03,Which report mentions silver badgers?,eval-03.txt,0,silver badgers forage
+q04,Which report mentions jade turtles?,eval-04.txt,0,jade turtles nest
+q05,Which report mentions copper falcons?,eval-05.txt,0,copper falcons hunt
+q06,Which report mentions ivory otters?,eval-06.txt,0,ivory otters swim
+q07,Which report mentions crimson foxes?,eval-07.txt,0,crimson foxes shelter
+q08,Which report mentions teal herons?,eval-08.txt,0,teal herons wade
+q09,Which report mentions indigo bees?,eval-09.txt,0,indigo bees pollinate
+q10,Which report mentions golden lynx?,eval-10.txt,0,golden lynx roam
+q11,Which report mentions azure whales?,eval-11.txt,0,azure whales dive
+q12,Which report mentions plum sparrows?,eval-12.txt,0,plum sparrows gather
+q13,Which report mentions coral seals?,eval-13.txt,0,coral seals rest
+q14,Which report mentions moss rabbits?,eval-14.txt,0,moss rabbits graze
+q15,Which report mentions ruby cranes?,eval-15.txt,0,ruby cranes travel
+q16,Which report mentions lemon geckos?,eval-16.txt,0,lemon geckos cling
+q17,Which report mentions navy penguins?,eval-17.txt,0,navy penguins dive
+q18,Which report mentions peach butterflies?,eval-18.txt,0,peach butterflies emerge
+q19,Which report mentions onyx wolves?,eval-19.txt,0,onyx wolves track
+q20,Which report mentions mint dolphins?,eval-20.txt,0,mint dolphins whistle

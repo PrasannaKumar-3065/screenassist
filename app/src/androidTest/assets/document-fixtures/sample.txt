@@ -1,0 +1,2 @@
+ScreenAgent local TXT fixture.
+The second line verifies UTF-8 extraction: café.

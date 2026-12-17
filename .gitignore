@@ -1,17 +1,31 @@
 # Android build outputs
+/build/
+**/build/
+/.gradle/
+**/.gradle/
+local.properties
 /obj/
 /classes.dex
 /u.apk
 /al.apk
 /ScreenAgent.apk
 
+# Packaged build artifacts
+*.apk
+*.aab
+
 # Local signing material (never commit private keys)
-/*.jks
-/*.keystore
+*.jks
+*.keystore
+*.p12
+*.pfx
+key.properties
+keystore.properties
+signing.properties
 
 # Local IDE and OS files
-/.idea/
-/.vscode/
+.idea/
+.vscode/
 *.iml
 .DS_Store
 Thumbs.db
