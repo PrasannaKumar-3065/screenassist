@@ -174,6 +174,14 @@ public final class DocumentDatabase extends SQLiteOpenHelper {
         return result;
     }
 
+    java.util.Set<String> storageReferences() {
+        java.util.Set<String> references = new java.util.HashSet<>();
+        try (Cursor cursor = getReadableDatabase().rawQuery("SELECT storage_ref FROM documents", null)) {
+            while (cursor.moveToNext()) references.add(cursor.getString(0));
+        }
+        return references;
+    }
+
     void finishDelete(String id) {
         SQLiteDatabase db = getWritableDatabase();
         db.beginTransaction();

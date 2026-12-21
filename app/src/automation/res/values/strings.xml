@@ -1,0 +1,5 @@
+<resources>
+    <string name="automation_app_label">ScreenAgent Automation</string>
+    <string name="automation_service_label">ScreenAgent Automation</string>
+    <string name="automation_service_description">Allows ScreenAgent Automation to show a user-invoked accessibility button panel and inspect the current app\'s accessibility labels only after you explicitly request an inspection during an active session. It does not click, type, scroll, capture screenshots, or send screen content to a server.</string>
+</resources>

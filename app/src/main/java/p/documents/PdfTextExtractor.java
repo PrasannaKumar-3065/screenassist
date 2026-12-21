@@ -10,8 +10,13 @@ import androidx.pdf.SandboxedPdfLoader;
 import java.io.IOException;
 import kotlin.coroutines.EmptyCoroutineContext;
 
-final class PdfTextExtractor {
-    static TextExtraction extract(Context context, java.io.File file, int maxChars) throws Exception {
+public final class PdfTextExtractor {
+    public static String extractSharedText(Context context, java.io.File file) throws Exception {
+        TextExtraction result = extract(context, file, DocumentLimits.MAX_TEXT_CHARS);
+        if (result.status != DocumentStatus.READY) throw new IOException(result.error == null ? "No PDF text was found." : result.error);
+        return result.text;
+    }
+    public static TextExtraction extract(Context context, java.io.File file, int maxChars) throws Exception {
         Uri uri = Uri.fromFile(file);
         try (ParcelFileDescriptor descriptor = ParcelFileDescriptor.open(file, ParcelFileDescriptor.MODE_READ_ONLY)) {
             SandboxedPdfLoader loader = new SandboxedPdfLoader(context, EmptyCoroutineContext.INSTANCE);

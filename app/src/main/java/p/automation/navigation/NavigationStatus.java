@@ -1,0 +1,8 @@
+package p.automation.navigation;
+
+/** Result states distinguish an observed transition from an attempted Android action. */
+public enum NavigationStatus {
+    SUCCESS, MANUAL_SELECTION_REQUIRED, UNKNOWN_APPLICATION, APPLICATION_UNAVAILABLE,
+    NO_LAUNCHER_ACTIVITY, ACTION_UNAVAILABLE, ACTION_FAILED, WRONG_DESTINATION,
+    TIMEOUT, SESSION_INACTIVE, BUSY, CANCELLED, SERVICE_DISCONNECTED, STALE_TASK, NEEDS_USER_INPUT
+}

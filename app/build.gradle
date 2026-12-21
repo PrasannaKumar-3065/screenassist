@@ -19,6 +19,18 @@ android {
         testInstrumentationRunner 'androidx.test.runner.AndroidJUnitRunner'
     }
 
+    flavorDimensions += 'edition'
+    productFlavors {
+        standard {
+            dimension 'edition'
+            applicationId 'p.agent'
+        }
+        automation {
+            dimension 'edition'
+            applicationId 'p.agent.automation'
+        }
+    }
+
     buildTypes {
         debug {
             applicationIdSuffix '.debug'
@@ -35,6 +47,7 @@ android {
 }
 
 dependencies {
+    implementation 'androidx.core:core:1.13.1'
     implementation 'androidx.pdf:pdf-core:1.0.0-beta01'
     implementation 'androidx.pdf:pdf-document-service:1.0.0-beta01'
     testImplementation 'junit:junit:4.13.2'
@@ -42,4 +55,24 @@ dependencies {
     androidTestImplementation 'androidx.test:core:1.6.1'
     androidTestImplementation 'androidx.test.ext:junit:1.2.1'
     androidTestImplementation 'androidx.test:runner:1.6.2'
+    androidTestImplementation 'androidx.test.espresso:espresso-core:3.6.1'
+}
+
+// Preserve the pre-flavor task names as aggregate tasks across both editions.
+tasks.register('testDebugUnitTest') {
+    group = 'verification'
+    description = 'Runs unit tests for both standardDebug and automationDebug.'
+    dependsOn 'testStandardDebugUnitTest', 'testAutomationDebugUnitTest'
+}
+
+tasks.register('connectedDebugAndroidTest') {
+    group = 'verification'
+    description = 'Runs connected instrumentation tests for both debug editions.'
+    dependsOn 'connectedStandardDebugAndroidTest', 'connectedAutomationDebugAndroidTest'
+}
+
+tasks.register('lintDebug') {
+    group = 'verification'
+    description = 'Runs debug lint for both standard and automation editions.'
+    dependsOn 'lintStandardDebug', 'lintAutomationDebug'
 }

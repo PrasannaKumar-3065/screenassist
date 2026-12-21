@@ -11,6 +11,17 @@ import java.util.concurrent.atomic.AtomicReference;
 
 /** Loopback HTTP fixture tests. Latches control timing; no external network or sleeps. */
 public final class GeminiHttpFixtureTest {
+    @Test public void localHttpsClientPathParsesSuccessfulGeminiEnvelope() throws Exception {
+        String modelText="{\"type\":\"answer\",\"answer\":\"Fixture answer\",\"insufficient_evidence\":true,\"citations\":[],\"memory_ids\":[]}";
+        String response=new org.json.JSONObject().put("candidates",new org.json.JSONArray().put(
+                new org.json.JSONObject().put("content",new org.json.JSONObject().put("parts",
+                        new org.json.JSONArray().put(new org.json.JSONObject().put("text",modelText)))))).toString();
+        try(Fixture fixture=new Fixture(true,response)) {
+            assertEquals(modelText,new GeminiClient(fixture.endpoint(),1000,1000).generate("question","synthetic-test-key","gemini-test"));
+            assertTrue(fixture.received.await(1,TimeUnit.SECONDS));
+        }
+    }
+
     @Test public void actualHttpReadTimeoutIsEnforced() throws Exception {
         try(Fixture fixture=new Fixture(false)){
             GeminiClient client=new GeminiClient(fixture.endpoint(),1000,250);long start=System.nanoTime();
@@ -49,11 +60,12 @@ public final class GeminiHttpFixtureTest {
         @Override public boolean usingProxy(){return false;}
     }
 
-    private static final class Fixture implements AutoCloseable {
-        final ServerSocket server;final CountDownLatch received=new CountDownLatch(1),release=new CountDownLatch(1);final Thread thread;
-        Fixture(boolean respond)throws IOException{server=new ServerSocket(0,1,InetAddress.getByName("127.0.0.1"));thread=new Thread(()->serve(respond),"gemini-http-fixture");thread.setDaemon(true);thread.start();}
+    static final class Fixture implements AutoCloseable {
+        final ServerSocket server;final CountDownLatch received=new CountDownLatch(1),release=new CountDownLatch(1);final Thread thread;final String responseBody;final AtomicReference<String> requestBody=new AtomicReference<>("");
+        Fixture(boolean respond)throws IOException{this(respond,"{}");}
+        Fixture(boolean respond,String responseBody)throws IOException{this.responseBody=responseBody;server=new ServerSocket(0,1,InetAddress.getByName("127.0.0.1"));thread=new Thread(()->serve(respond),"gemini-http-fixture");thread.setDaemon(true);thread.start();}
         URL endpoint()throws MalformedURLException{return new URL("http://127.0.0.1:"+server.getLocalPort()+"/v1beta/models/");}
-        void serve(boolean respond){try(Socket socket=server.accept()){BufferedReader r=new BufferedReader(new InputStreamReader(socket.getInputStream(),StandardCharsets.US_ASCII));String line;while((line=r.readLine())!=null&&!line.isEmpty()){}received.countDown();if(respond){release.await();byte[] body="{}".getBytes(StandardCharsets.UTF_8);OutputStream o=socket.getOutputStream();o.write(("HTTP/1.1 200 OK\r\nContent-Length: "+body.length+"\r\nConnection: close\r\n\r\n").getBytes(StandardCharsets.US_ASCII));o.write(body);o.flush();}else release.await();}catch(Exception ignored){}}
+        void serve(boolean respond){try(Socket socket=server.accept()){InputStream input=socket.getInputStream();int contentLength=0;ByteArrayOutputStream line=new ByteArrayOutputStream();boolean first=true;while(true){int c=input.read();if(c<0)break;if(c=='\n'){String header=line.toString(StandardCharsets.US_ASCII.name()).trim();line.reset();if(header.isEmpty())break;if(!first&&header.toLowerCase(java.util.Locale.ROOT).startsWith("content-length:"))contentLength=Integer.parseInt(header.substring(header.indexOf(':')+1).trim());first=false;}else if(c!='\r')line.write(c);}byte[] request=new byte[Math.min(contentLength,2_000_000)];int offset=0;while(offset<request.length){int n=input.read(request,offset,request.length-offset);if(n<0)break;offset+=n;}requestBody.set(new String(request,0,offset,StandardCharsets.UTF_8));received.countDown();if(respond){byte[] body=responseBody.getBytes(StandardCharsets.UTF_8);OutputStream o=socket.getOutputStream();o.write(("HTTP/1.1 200 OK\r\nContent-Length: "+body.length+"\r\nConnection: close\r\n\r\n").getBytes(StandardCharsets.US_ASCII));o.write(body);o.flush();}else release.await();}catch(Exception ignored){}}
         @Override public void close(){release.countDown();try{server.close();thread.join(1000);}catch(IOException|InterruptedException e){Thread.currentThread().interrupt();}}
     }
     private static boolean hasCause(Throwable t,Class<?> c){for(Throwable x=t;x!=null;x=x.getCause())if(c.isInstance(x))return true;return false;}

@@ -13,6 +13,7 @@ import java.security.MessageDigest;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.UUID;
+import p.ai.CancellationToken;
 
 public final class DocumentRepository {
     public interface ProgressListener { void onBytesCopied(long bytes); }
@@ -33,20 +34,30 @@ public final class DocumentRepository {
         database = new DocumentDatabase(this.context);
         recoverPendingDeletes();
         cleanStaging();
+        cleanUntrackedFiles();
     }
 
     public synchronized DocumentRecord importDocument(InputStream input, String displayName, String declaredMime,
                                                        boolean replaceDuplicate, ProgressListener progress)
             throws DocumentException, DuplicateContentException {
+        return importDocument(input, displayName, declaredMime, replaceDuplicate, new CancellationToken(), progress);
+    }
+
+    public synchronized DocumentRecord importDocument(InputStream input, String displayName, String declaredMime,
+                                                       boolean replaceDuplicate, CancellationToken token,
+                                                       ProgressListener progress)
+            throws DocumentException, DuplicateContentException {
+        if (token == null) throw new IllegalArgumentException("Cancellation token is required.");
         DocumentType type = DocumentType.validate(safeDisplayName(displayName), declaredMime);
         File staged = new File(staging, UUID.randomUUID() + ".part");
         String hash;
         long size;
         try {
-            CopyResult copied = copyLimited(input, staged, progress);
+            CopyResult copied = copyLimited(input, staged, token, progress);
             hash = copied.hash;
             size = copied.size;
             validateSignature(type, staged);
+            checkCancelled(token);
         } catch (DocumentException e) {
             staged.delete();
             throw e;
@@ -69,16 +80,19 @@ public final class DocumentRepository {
         File textFile = new File(extracted, id + ".txt");
         TextExtraction result;
         try {
+            checkCancelled(token);
             result = extract(type, staged);
         } catch (DocumentException e) {
-            if (e.reason == DocumentException.Reason.TOO_LARGE) { staged.delete(); throw e; }
+            if (e.reason == DocumentException.Reason.TOO_LARGE || e.reason == DocumentException.Reason.CANCELLED) { staged.delete(); throw e; }
             result = new TextExtraction("", DocumentStatus.FAILED, 0, e.getMessage());
         } catch (Exception e) {
             result = new TextExtraction("", DocumentStatus.FAILED, 0, safeError(e));
         }
         try {
+            checkCancelled(token);
             move(staged, destination);
             writeText(textFile, result.text);
+            checkCancelled(token);
             DocumentRecord record = new DocumentRecord(id, safeDisplayName(displayName), type.canonicalMime,
                     size, System.currentTimeMillis(), result.status, result.pageCount,
                     originalRef, result.error, hash);
@@ -92,6 +106,7 @@ public final class DocumentRepository {
     }
 
     public synchronized List<DocumentRecord> listDocuments() { return database.list(); }
+    public synchronized void close() { database.close(); }
     public synchronized DocumentRecord getDocument(String id) { return database.get(id); }
     public synchronized String getExtractedText(String id) { return database.text(id); }
     public synchronized File getOriginalFile(DocumentRecord record) { return safeOriginal(record.storageRef); }
@@ -129,6 +144,11 @@ public final class DocumentRepository {
 
     public synchronized int deleteAll() throws DocumentException {
         List<DocumentRecord> records = new ArrayList<>(database.list());
+        for (DocumentRecord pending : database.pendingDeletes()) {
+            boolean alreadyIncluded = false;
+            for (DocumentRecord record : records) if (record.id.equals(pending.id)) alreadyIncluded = true;
+            if (!alreadyIncluded) records.add(pending);
+        }
         for (DocumentRecord record : records) deleteDocument(record.id);
         return records.size();
     }
@@ -145,7 +165,41 @@ public final class DocumentRepository {
 
     private void cleanStaging() {
         File[] files = staging.listFiles();
-        if (files != null) for (File file : files) file.delete();
+        long staleBefore = System.currentTimeMillis() - 24L * 60L * 60L * 1000L;
+        if (files != null) for (File file : files) {
+            if (file.lastModified() < staleBefore && !deleteRecursively(file))
+                throw new IllegalStateException("Could not recover an abandoned import file.");
+        }
+    }
+
+    private void cleanUntrackedFiles() {
+        java.util.Set<String> references = database.storageReferences();
+        java.util.Set<String> ids = new java.util.HashSet<>();
+        for (String ref : references) {
+            if (ref != null && ref.startsWith("originals/")) {
+                int dot = ref.lastIndexOf('.');
+                if (dot > "originals/".length()) ids.add(ref.substring("originals/".length(), dot));
+            }
+        }
+        removeUntracked(originals, file -> references.contains("originals/" + file.getName()));
+        removeUntracked(extracted, file -> file.getName().endsWith(".txt")
+                && ids.contains(file.getName().substring(0, file.getName().length() - 4)));
+    }
+
+    private static void removeUntracked(File directory, java.util.function.Predicate<File> tracked) {
+        File[] files = directory.listFiles();
+        if (files == null) return;
+        for (File file : files) {
+            if (!file.isFile() || !tracked.test(file)) {
+                if (!deleteRecursively(file)) throw new IllegalStateException("Could not recover an untracked document file.");
+            }
+        }
+    }
+
+    private static boolean deleteRecursively(File file) {
+        File[] children = file.listFiles();
+        if (children != null) for (File child : children) if (!deleteRecursively(child)) return false;
+        return !file.exists() || file.delete();
     }
 
     private TextExtraction extract(DocumentType type, File file) throws Exception {
@@ -154,16 +208,21 @@ public final class DocumentRepository {
         return new TextExtraction(text, DocumentStatus.READY, 1, null);
     }
 
-    private static CopyResult copyLimited(InputStream input, File target, ProgressListener progress)
+    private static CopyResult copyLimited(InputStream input, File target, CancellationToken token, ProgressListener progress)
             throws IOException, DocumentException {
         MessageDigest digest;
         try { digest = MessageDigest.getInstance("SHA-256"); }
         catch (java.security.NoSuchAlgorithmException e) { throw new IllegalStateException(e); }
         long total = 0;
         byte[] buffer = new byte[8192];
+        checkCancelled(token);
         try (InputStream source = input; FileOutputStream output = new FileOutputStream(target)) {
             int count;
-            while ((count = source.read(buffer)) != -1) {
+            while (true) {
+                checkCancelled(token);
+                count = source.read(buffer);
+                if (count == -1) break;
+                checkCancelled(token);
                 total += count;
                 if (total > DocumentLimits.MAX_FILE_BYTES) {
                     throw new DocumentException(DocumentException.Reason.TOO_LARGE, "Files are limited to 20 MiB.");
@@ -174,7 +233,13 @@ public final class DocumentRepository {
             }
         }
         if (total == 0) throw new DocumentException(DocumentException.Reason.EMPTY, "The selected file is empty.");
+        checkCancelled(token);
         return new CopyResult(total, hex(digest.digest()));
+    }
+
+    private static void checkCancelled(CancellationToken token) throws DocumentException {
+        if (token.isCancelled()) throw new DocumentException(DocumentException.Reason.CANCELLED,
+                "Import cancelled. No document was saved.");
     }
 
     private static void validateSignature(DocumentType type, File file) throws IOException, DocumentException {

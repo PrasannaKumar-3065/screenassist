@@ -1,0 +1,6 @@
+package p.automation.workflow;
+
+public enum AutomationTaskState {
+    IDLE, PLANNING, PROPOSAL_RECEIVED, VALIDATING, EXECUTING, VERIFYING,
+    PAUSED, COMPLETED, FAILED, CANCELLED, EXPIRED, NEEDS_USER_INPUT
+}

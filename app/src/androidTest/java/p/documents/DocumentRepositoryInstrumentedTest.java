@@ -21,20 +21,24 @@ import p.ai.LlmClient;
 import p.ai.RagService;
 import p.ai.GroundedAnswer;
 import p.memory.MemoryRepository;
+import p.testing.IsolatedAppContext;
 
 import java.io.ByteArrayInputStream;
+import java.io.File;
 import java.io.InputStream;
 import java.util.List;
 
 @RunWith(AndroidJUnit4.class)
 public final class DocumentRepositoryInstrumentedTest {
     private Context context;
+    private IsolatedAppContext isolatedContext;
     private DocumentRepository repository;
     private LocalSearchIndex index;
     private MemoryRepository memories;
 
     @Before public void setUp() throws Exception {
-        context = InstrumentationRegistry.getInstrumentation().getTargetContext();
+        isolatedContext = IsolatedAppContext.create(InstrumentationRegistry.getInstrumentation().getTargetContext());
+        context = isolatedContext;
         repository = new DocumentRepository(context);
         index = new LocalSearchIndex(context);
         repository.deleteAll();
@@ -42,7 +46,7 @@ public final class DocumentRepositoryInstrumentedTest {
         memories.clearAll();
     }
 
-    @After public void tearDown() throws Exception { repository.deleteAll(); memories.clearAll(); }
+    @After public void tearDown() throws Exception { repository.deleteAll(); memories.clearAll(); index.close(); memories.close(); repository.close(); isolatedContext.dispose(); }
 
     @Test public void importsTxtAndPersistsAcrossRepositoryRestart() throws Exception {
         DocumentRecord record = importAsset("sample.txt", "notes.txt", "text/plain");
@@ -170,6 +174,69 @@ public final class DocumentRepositoryInstrumentedTest {
         RagService rag=new RagService(context,mock);GroundedAnswer answer=rag.ask("What is the archive access code?","unused","mock");assertFalse(answer.answer,answer.insufficientEvidence);assertEquals("access-notes.txt",answer.citations.get(0).documentName);assertTrue(answer.citations.get(0).text.contains("ORCHID-742"));
         GroundedAnswer absent=rag.ask("What is the user's favorite comet?","unused","mock");assertTrue(absent.insufficientEvidence);assertEquals(1,calls[0]);
         repository.deleteDocument(support.id);assertEquals(0,indexRows("chunks",support.id));assertEquals(0,indexPostingRows(support.id));assertEquals(0,indexRows("postings",support.id));GroundedAnswer afterDelete=rag.ask("What is the archive access code?","unused","mock");assertTrue(afterDelete.insufficientEvidence);assertEquals(1,calls[0]);
+    }
+
+    @Test public void comparisonRetrievesAndCitesOnlyExplicitlySelectedDocuments() throws Exception {
+        DocumentRecord selected=repository.importDocument(bytes("Selected report: amber deadline is Friday."),"selected-report.txt","text/plain",false,null);
+        DocumentRecord excluded=repository.importDocument(bytes("Excluded report: amber deadline is Monday."),"excluded-report.txt","text/plain",false,null);
+        index.index(repository,selected.id,null); index.index(repository,excluded.id,null);
+        String excludedChunk=index.search("amber deadline",5,java.util.Collections.singleton(excluded.id)).get(0).chunkId;
+        final boolean[] returnExcluded={false}; final int[] calls={0};
+        LlmClient mock=(prompt,key,model)->{calls[0]++;assertTrue(prompt.contains("Selected report: amber deadline is Friday."));assertFalse("Unselected passage must never enter comparison prompt",prompt.contains("Excluded report: amber deadline is Monday."));String chunk=excludedChunk;if(!returnExcluded[0]){java.util.regex.Matcher matcher=java.util.regex.Pattern.compile("<excerpt id=\\\"([^\\\"]+)\\\">").matcher(prompt);assertTrue(matcher.find());chunk=matcher.group(1);}return "{\"type\":\"comparison\",\"answer\":\"Selected report says Friday.\",\"insufficient_evidence\":false,\"citations\":[\""+chunk+"\"],\"memory_ids\":[]}";};
+        RagService rag=new RagService(context,mock,memories);
+        GroundedAnswer valid=rag.askComparison("Compare the amber deadline","unused","mock",new p.ai.CancellationToken(),java.util.Collections.singleton(selected.id));
+        assertEquals("comparison",valid.type);assertEquals(1,valid.citations.size());assertEquals("selected-report.txt",valid.citations.get(0).documentName);
+        returnExcluded[0]=true;
+        GroundedAnswer fabricated=rag.askComparison("Compare the amber deadline","unused","mock",new p.ai.CancellationToken(),java.util.Collections.singleton(selected.id));
+        assertTrue("Citation to an unselected source must fail closed",fabricated.insufficientEvidence);assertTrue(fabricated.citations.isEmpty());
+        assertTrue(rag.askComparison("Compare the amber deadline","unused","mock",new p.ai.CancellationToken(),java.util.Collections.emptySet()).insufficientEvidence);
+        assertEquals("Empty selection must not invoke the model",2,calls[0]);
+    }
+
+    @Test public void cancelledImportLeavesNoDocumentOrStagingFile() throws Exception {
+        p.ai.CancellationToken token=new p.ai.CancellationToken();token.cancel();
+        try { repository.importDocument(bytes("private fixture"),"cancelled.txt","text/plain",false,token,null);fail("Expected cancellation"); }
+        catch(DocumentException e){assertEquals(DocumentException.Reason.CANCELLED,e.reason);}
+        assertTrue(repository.listDocuments().isEmpty());
+        File staging=new File(context.getFilesDir(),"documents/staging");File[] leftovers=staging.listFiles();assertTrue(leftovers==null||leftovers.length==0);
+    }
+
+    @Test public void cancelledReindexRollsBackAndPreservesPriorIndex() throws Exception {
+        String oldText=String.join(" ",java.util.Collections.nCopies(900,"legacyquartz"));
+        String newText=String.join(" ",java.util.Collections.nCopies(900,"freshcobalt"));
+        DocumentRecord record=repository.importDocument(bytes(oldText),"cancel-index.txt","text/plain",false,null);
+        assertTrue(index.index(repository,record.id,null));
+        android.content.ContentValues changed=new android.content.ContentValues();changed.put("extracted_text",newText);
+        android.database.sqlite.SQLiteDatabase db=context.openOrCreateDatabase("documents.db",0,null);
+        try { db.update("document_text",changed,"document_id=?",new String[]{record.id}); } finally { db.close(); }
+        p.ai.CancellationToken token=new p.ai.CancellationToken();
+        try { index.index(repository,record.id,(done,total)->token.cancel(),token);fail("Expected indexing cancellation"); }
+        catch(java.util.concurrent.CancellationException expected) { assertTrue(expected.getMessage().contains("cancelled")); }
+        assertFalse(index.search("legacyquartz",5,java.util.Collections.singleton(record.id)).isEmpty());
+        assertTrue(index.search("freshcobalt",5,java.util.Collections.singleton(record.id)).isEmpty());
+    }
+
+    @Test public void startupRecoveryRemovesFilesLeftBeforeDatabaseCommit() throws Exception {
+        DocumentRecord tracked=repository.importDocument(bytes("tracked fixture"),"tracked.txt","text/plain",false,null);
+        String orphanId="aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee";
+        File root=new File(context.getFilesDir(),"documents");
+        File orphanOriginal=new File(new File(root,"originals"),orphanId+".txt");
+        File orphanText=new File(new File(root,"text"),orphanId+".txt");
+        File staged=new File(new File(root,"staging"),orphanId+".part");
+        assertTrue(orphanOriginal.createNewFile());assertTrue(orphanText.createNewFile());assertTrue(staged.createNewFile());
+        assertTrue(staged.setLastModified(System.currentTimeMillis()-25L*60L*60L*1000L));
+        DocumentRepository recovered=new DocumentRepository(context);
+        assertNotNull(recovered.getDocument(tracked.id));
+        assertFalse(orphanOriginal.exists());assertFalse(orphanText.exists());assertFalse(staged.exists());
+        recovered.close();
+    }
+
+    @Test public void importsLargeAllowedDocumentAndMultipleFilesWithoutBlockingTestProcess() throws Exception {
+        String largeText="x".repeat(900_000);
+        DocumentRecord large=repository.importDocument(bytes(largeText),"large-allowed.txt","text/plain",false,null);
+        DocumentRecord second=repository.importDocument(bytes("second fixture document"),"second.txt","text/plain",false,null);
+        assertEquals(DocumentStatus.READY,large.status);assertEquals(900_000,repository.getExtractedText(large.id).length());
+        assertEquals(DocumentStatus.READY,second.status);assertEquals(2,repository.listDocuments().size());
     }
 
     private int indexRows(String table,String documentId){android.database.sqlite.SQLiteDatabase db=context.openOrCreateDatabase("documents.db",0,null);String sql=table.equals("chunks")?"SELECT COUNT(*) FROM chunks WHERE document_id=?":"SELECT COUNT(*) FROM postings WHERE chunk_id NOT IN (SELECT chunk_id FROM chunks)";try(android.database.Cursor c=db.rawQuery(sql,table.equals("chunks")?new String[]{documentId}:null)){c.moveToFirst();return c.getInt(0);}}

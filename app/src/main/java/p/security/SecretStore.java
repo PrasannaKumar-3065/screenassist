@@ -16,8 +16,22 @@ public final class SecretStore {
     private static final String ALIAS = "screenagent.gemini.key";
     private static final String PREFS = "screenagent.secure-settings";
     private static final String API_KEY = "gemini-api-key";
+    private final String alias;
+    private final String prefsName;
+
+    public SecretStore() { this(ALIAS, PREFS); }
+
+    /** Package-private injection seam for isolated credential tests. */
+    SecretStore(String alias, String prefsName) {
+        this.alias = alias;
+        this.prefsName = prefsName;
+    }
 
     public void saveApiKey(Context context, String apiKey) throws Exception {
+        if (apiKey == null || apiKey.trim().isEmpty() || apiKey.length() > 512
+                || apiKey.indexOf('\r') >= 0 || apiKey.indexOf('\n') >= 0) {
+            throw new IllegalArgumentException("Enter a valid Gemini API key.");
+        }
         Cipher cipher = Cipher.getInstance("AES/GCM/NoPadding");
         cipher.init(Cipher.ENCRYPT_MODE, getOrCreateKey());
         byte[] ciphertext = cipher.doFinal(apiKey.getBytes(java.nio.charset.StandardCharsets.UTF_8));
@@ -44,20 +58,34 @@ public final class SecretStore {
     }
 
     public void clearApiKey(Context context) {
-        preferences(context).edit().remove(API_KEY).apply();
+        if (!preferences(context).edit().remove(API_KEY).commit())
+            throw new IllegalStateException("Could not remove the saved API key.");
+        try {
+            KeyStore keyStore = KeyStore.getInstance("AndroidKeyStore");
+            keyStore.load(null);
+            if (keyStore.containsAlias(alias)) keyStore.deleteEntry(alias);
+        } catch (Exception e) {
+            throw new IllegalStateException("The saved key was removed, but its encryption key could not be cleared.", e);
+        }
     }
 
-    private static SharedPreferences preferences(Context context) {
-        return context.getSharedPreferences(PREFS, Context.MODE_PRIVATE);
+    /** Reports whether an encrypted credential is stored without decrypting or exposing it. */
+    public boolean hasApiKey(Context context) {
+        String encrypted = preferences(context).getString(API_KEY, null);
+        return encrypted != null && !encrypted.isEmpty();
     }
 
-    private static SecretKey getOrCreateKey() throws Exception {
+    private SharedPreferences preferences(Context context) {
+        return context.getSharedPreferences(prefsName, Context.MODE_PRIVATE);
+    }
+
+    private SecretKey getOrCreateKey() throws Exception {
         KeyStore keyStore = KeyStore.getInstance("AndroidKeyStore");
         keyStore.load(null);
-        java.security.Key existing = keyStore.getKey(ALIAS, null);
+        java.security.Key existing = keyStore.getKey(alias, null);
         if (existing instanceof SecretKey) return (SecretKey) existing;
         KeyGenerator generator = KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, "AndroidKeyStore");
-        generator.init(new KeyGenParameterSpec.Builder(ALIAS,
+        generator.init(new KeyGenParameterSpec.Builder(alias,
                 KeyProperties.PURPOSE_ENCRYPT | KeyProperties.PURPOSE_DECRYPT)
                 .setBlockModes(KeyProperties.BLOCK_MODE_GCM)
                 .setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE)

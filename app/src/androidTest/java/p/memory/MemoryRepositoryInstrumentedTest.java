@@ -28,15 +28,18 @@ import p.documents.DocumentRecord;
 import p.documents.DocumentRepository;
 import p.documents.LocalSearchIndex;
 import p.documents.Passage;
+import p.testing.IsolatedAppContext;
 
 @RunWith(AndroidJUnit4.class)
 public final class MemoryRepositoryInstrumentedTest {
     private Context context;
+    private IsolatedAppContext isolatedContext;
     private MemoryRepository memories;
     private DocumentRepository documents;
 
     @Before public void setUp() throws Exception {
-        context = InstrumentationRegistry.getInstrumentation().getTargetContext();
+        isolatedContext = IsolatedAppContext.create(InstrumentationRegistry.getInstrumentation().getTargetContext());
+        context = isolatedContext;
         documents = new DocumentRepository(context);
         documents.deleteAll();
         memories = new MemoryRepository(context);
@@ -46,6 +49,9 @@ public final class MemoryRepositoryInstrumentedTest {
     @After public void tearDown() throws Exception {
         documents.deleteAll();
         memories.clearAll();
+        memories.close();
+        documents.close();
+        isolatedContext.dispose();
     }
 
     @Test public void savesOnlyAfterExplicitApprovalAndSensitiveConfirmation() {
